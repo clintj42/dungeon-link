@@ -1,237 +1,400 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useState, useRef, useEffect, useCallback } from "react";
+import Image from "next/image";
+import { useParams } from "next/navigation";
 import { useAuth } from "@/lib/AuthContext/useAuth";
 import { Button } from "@/components/ui/button";
+import { SendHorizonal, SmilePlus } from "lucide-react";
+import Picker from "@emoji-mart/react";
+import data from "@emoji-mart/data";
 import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-} from "@/components/ui/card";
-import {
-  getGame,
-  getGamePlayers,
-  saveCharacter,
-  getCharacter,
+  sendMessage,
+  subscribeToMessages,
+  subscribeToTyping,
+  setTyping,
+  toggleReaction,
   getGameCharacters,
+  type ChatMessage,
 } from "@/lib/services/gameService";
-import {
-  parseCharacterSheet,
-  type CharacterSheet,
-} from "@/lib/services/characterSheetParser";
-import CharacterSheetView from "@/components/CharacterSheetView";
+
+interface CharacterInfo {
+  name: string;
+  photoUrl?: string;
+}
+
+function formatTimestamp(ms: number): string {
+  const date = new Date(ms);
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  if (isToday) {
+    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  return (
+    date.toLocaleDateString([], { month: "short", day: "numeric" }) +
+    " " +
+    date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+  );
+}
+
+function getInitials(name: string): string {
+  return name
+    .split(" ")
+    .map((w) => w[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+}
+
+function Avatar({ character }: { character: CharacterInfo | undefined }) {
+  if (!character) {
+    return (
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
+        ?
+      </div>
+    );
+  }
+
+  if (character.photoUrl) {
+    return (
+      <Image
+        src={character.photoUrl}
+        alt={character.name}
+        width={36}
+        height={36}
+        className="shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+
+  return (
+    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
+      {getInitials(character.name)}
+    </div>
+  );
+}
+
+function formatReactorNames(
+  uids: string[],
+  characters: Record<string, CharacterInfo>,
+): string {
+  const names = uids.map((uid) => characters[uid]?.name ?? "Someone");
+  if (names.length === 1) return `${names[0]} reacted`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} reacted`;
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]} reacted`;
+}
+
+interface ReactionPillProps {
+  emoji: string;
+  uids: string[];
+  reacted: boolean;
+  characters: Record<string, CharacterInfo>;
+  onToggle: () => void;
+}
+
+function ReactionPill({
+  emoji,
+  uids,
+  reacted,
+  characters,
+  onToggle,
+}: ReactionPillProps) {
+  const [tooltipVisible, setTooltipVisible] = useState(false);
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function handleTouchStart() {
+    longPressTimer.current = setTimeout(() => setTooltipVisible(true), 500);
+  }
+
+  function handleTouchEnd() {
+    if (longPressTimer.current) clearTimeout(longPressTimer.current);
+  }
+
+  return (
+    <div className="relative">
+      {tooltipVisible && (
+        <div
+          className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-xl bg-popover px-3 py-2 shadow-lg"
+          style={{ minWidth: "120px", maxWidth: "200px" }}
+        >
+          <div className="mb-1 text-center text-2xl">{emoji}</div>
+          <p className="text-center text-xs text-foreground">
+            {formatReactorNames(uids, characters)}
+          </p>
+        </div>
+      )}
+      <button
+        onClick={onToggle}
+        onMouseEnter={() => setTooltipVisible(true)}
+        onMouseLeave={() => setTooltipVisible(false)}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors ${
+          reacted
+            ? "border-primary bg-primary/10 text-primary"
+            : "border-border bg-muted text-foreground hover:border-primary/50"
+        }`}
+      >
+        {emoji} {uids.length}
+      </button>
+    </div>
+  );
+}
+
+interface MessageRowProps {
+  msg: ChatMessage;
+  character: CharacterInfo | undefined;
+  characters: Record<string, CharacterInfo>;
+  currentUserId: string;
+  gameId: string;
+}
+
+function MessageRow({
+  msg,
+  character,
+  characters,
+  currentUserId,
+  gameId,
+}: MessageRowProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    function handleClick(e: MouseEvent) {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClick);
+    return () => document.removeEventListener("mousedown", handleClick);
+  }, [pickerOpen]);
+
+  async function handleEmojiSelect(emoji: { native: string }) {
+    setPickerOpen(false);
+    const hasReacted =
+      msg.reactions[emoji.native]?.includes(currentUserId) ?? false;
+    await toggleReaction(
+      gameId,
+      msg.id,
+      emoji.native,
+      currentUserId,
+      hasReacted,
+    );
+  }
+
+  const reactionEntries = Object.entries(msg.reactions).filter(
+    ([, uids]) => uids.length > 0,
+  );
+
+  return (
+    <div className="group flex items-start gap-3">
+      <Avatar character={character} />
+      <div className="flex flex-col gap-1">
+        <div className="flex items-baseline gap-2">
+          <span className="text-sm font-semibold">
+            {character?.name ?? "Unknown"}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {formatTimestamp(msg.createdAt)}
+          </span>
+        </div>
+        <div className="flex items-end gap-2">
+          <div className="rounded-2xl bg-muted px-4 py-2 text-sm text-foreground">
+            {msg.text}
+          </div>
+          <button
+            onClick={() => setPickerOpen((v) => !v)}
+            className="mb-1 text-muted-foreground transition-opacity hover:text-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+          >
+            <SmilePlus className="h-4 w-4" />
+          </button>
+        </div>
+
+        {reactionEntries.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {reactionEntries.map(([emoji, uids]) => (
+              <ReactionPill
+                key={emoji}
+                emoji={emoji}
+                uids={uids}
+                reacted={uids.includes(currentUserId)}
+                characters={characters}
+                onToggle={() =>
+                  toggleReaction(
+                    gameId,
+                    msg.id,
+                    emoji,
+                    currentUserId,
+                    uids.includes(currentUserId),
+                  )
+                }
+              />
+            ))}
+          </div>
+        )}
+
+        {pickerOpen && (
+          <div ref={pickerRef} className="relative z-50">
+            <Picker
+              data={data}
+              onEmojiSelect={handleEmojiSelect}
+              theme="dark"
+              previewPosition="none"
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function GamePage() {
   const params = useParams<{ gameId: string }>();
   const gameId = params.gameId;
-  const { user, loading: authLoading } = useAuth();
-  const router = useRouter();
+  const { user } = useAuth();
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [game, setGame] = useState<Record<string, unknown> | null>(null);
-  const [players, setPlayers] = useState<Array<{ id: string; userId: string }>>(
-    [],
-  );
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [character, setCharacter] = useState<CharacterSheet | null>(null);
-  const [characterNames, setCharacterNames] = useState<Record<string, string>>(
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [characters, setCharacters] = useState<Record<string, CharacterInfo>>(
     {},
   );
-  const [importLoading, setImportLoading] = useState(false);
-  const [importError, setImportError] = useState("");
+  const [typingUserIds, setTypingUserIds] = useState<string[]>([]);
+  const [input, setInput] = useState("");
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!authLoading && !user) {
-      router.replace("/login");
-    }
-  }, [user, authLoading, router]);
+    if (!gameId) return;
+    const unsub = subscribeToMessages(gameId, setMessages);
+    return unsub;
+  }, [gameId]);
 
   useEffect(() => {
-    if (gameId && user) {
-      loadGame();
-    }
+    if (!gameId) return;
+    const unsub = subscribeToTyping(gameId, setTypingUserIds);
+    return unsub;
+  }, [gameId]);
+
+  useEffect(() => {
+    if (!gameId) return;
+    getGameCharacters(gameId).then((chars) => {
+      const info: Record<string, CharacterInfo> = {};
+      for (const [uid, char] of Object.entries(chars)) {
+        info[uid] = { name: char.name };
+      }
+      setCharacters(info);
+    });
+  }, [gameId]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, typingUserIds]);
+
+  // Clear typing on unmount
+  useEffect(() => {
+    return () => {
+      if (user && gameId) setTyping(gameId, user.uid, false);
+    };
   }, [gameId, user]);
 
-  async function loadGame() {
-    try {
-      setLoading(true);
-      const [gameData, playerData, charData, allChars] = await Promise.all([
-        getGame(gameId!),
-        getGamePlayers(gameId!),
-        getCharacter(gameId!, user!.uid),
-        getGameCharacters(gameId!),
-      ]);
-      setGame(gameData);
-      setPlayers(playerData as Array<{ id: string; userId: string }>);
-      if (charData) setCharacter(charData);
-      const names: Record<string, string> = {};
-      for (const [uid, char] of Object.entries(allChars)) {
-        names[uid] = char.name;
-      }
-      setCharacterNames(names);
-    } catch {
-      setError("Failed to load game.");
-    } finally {
-      setLoading(false);
+  const stopTyping = useCallback(() => {
+    if (user) setTyping(gameId, user.uid, false);
+  }, [gameId, user]);
+
+  function handleInput(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    setInput(e.target.value);
+    const el = e.target;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+
+    if (user) {
+      setTyping(gameId, user.uid, true);
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = setTimeout(stopTyping, 3000);
     }
   }
 
-  if (authLoading || (!user && !authLoading)) {
-    return (
-      <div className="flex min-h-svh items-center justify-center">
-        <p className="text-muted-foreground">Loading...</p>
-      </div>
-    );
+  async function handleSend() {
+    const text = input.trim();
+    if (!text || !user) return;
+    setInput("");
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    await setTyping(gameId, user.uid, false);
+    await sendMessage(gameId, user.uid, text);
   }
 
-  if (loading) {
-    return (
-      <div className="flex min-h-svh items-center justify-center">
-        <p className="text-muted-foreground">Loading...</p>
-      </div>
-    );
-  }
-
-  if (error || !game) {
-    return (
-      <div className="flex min-h-svh flex-col items-center justify-center gap-4">
-        <p className="text-destructive">{error || "Game not found."}</p>
-        <Button variant="ghost" onClick={() => router.push("/")}>
-          Back to Games
-        </Button>
-      </div>
-    );
-  }
-
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.type !== "application/pdf") {
-      setImportError("Please select a PDF file.");
-      return;
-    }
-
-    try {
-      setImportLoading(true);
-      setImportError("");
-      setCharacter(null);
-
-      const sheet = await parseCharacterSheet(file);
-      await saveCharacter(gameId!, user!.uid, sheet);
-      setCharacter(sheet);
-    } catch (err) {
-      console.error("Failed to parse PDF:", err);
-      setImportError("Failed to parse the character sheet PDF.");
-    } finally {
-      setImportLoading(false);
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
     }
   }
 
-  const isCreator = game.createdBy === user?.uid;
+  const othersTyping = typingUserIds.filter((uid) => uid !== user?.uid);
+  const typingText =
+    othersTyping.length === 1
+      ? `${characters[othersTyping[0]]?.name ?? "Someone"} is typing...`
+      : othersTyping.length === 2
+        ? `${characters[othersTyping[0]]?.name ?? "Someone"} and ${characters[othersTyping[1]]?.name ?? "someone"} are typing...`
+        : othersTyping.length > 2
+          ? "Several people are typing..."
+          : null;
 
   return (
-    <div className="flex min-h-svh flex-col">
-      <header className="flex items-center justify-between border-b border-border px-5 py-3">
-        <Button variant="ghost" size="sm" onClick={() => router.push("/")}>
-          Back
-        </Button>
-        <span className="text-sm text-muted-foreground">
-          Code: {game.gameCode as string}
-        </span>
-      </header>
-
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-6">
-        <div>
-          <h1 className="font-heading text-4xl text-primary">
-            {game.name as string}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            {isCreator ? "You are the host" : "You are a player"}
-          </p>
+    <div className="flex h-svh flex-col">
+      <div className="flex-1 overflow-y-auto px-4 py-4">
+        <div className="mx-auto flex max-w-2xl flex-col gap-4">
+          {messages.length === 0 && (
+            <p className="text-center text-sm text-muted-foreground">
+              No messages yet.
+            </p>
+          )}
+          {messages.map((msg) => (
+            <MessageRow
+              key={msg.id}
+              msg={msg}
+              character={characters[msg.userId]}
+              characters={characters}
+              currentUserId={user?.uid ?? ""}
+              gameId={gameId}
+            />
+          ))}
+          <div ref={bottomRef} />
         </div>
+      </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Players ({players.length})</CardTitle>
-            <CardDescription>
-              Share the code{" "}
-              <span className="font-mono font-bold text-primary">
-                {game.gameCode as string}
-              </span>{" "}
-              to invite others
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {players.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No players yet.</p>
-            ) : (
-              <ul className="flex flex-col gap-2">
-                {players.map((player, index) => (
-                  <li
-                    key={player.id}
-                    className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
-                  >
-                    <span className="flex items-center gap-2">
-                      {player.id === user?.uid
-                        ? (characterNames[player.id] ?? "You")
-                        : (characterNames[player.id] ?? `Player ${index + 1}`)}
-                      {!characterNames[player.id] && (
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                          Awaiting character upload
-                        </span>
-                      )}
-                    </span>
-                    {player.id === game.createdBy && (
-                      <span className="text-xs text-primary">Host</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-
-        {character ? (
-          <Card>
-            <CardContent>
-              <CharacterSheetView character={character} />
-            </CardContent>
-          </Card>
-        ) : (
-          <Card>
-            <CardHeader>
-              <CardTitle>Import Character Sheet</CardTitle>
-              <CardDescription>
-                Select a D&D Beyond character sheet PDF to parse
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-4">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf"
-                onChange={handleFileChange}
-                className="file:mr-4 file:rounded file:border-0 file:bg-primary file:px-4 file:py-2 file:text-sm file:font-medium file:text-primary-foreground hover:file:bg-primary/90"
-              />
-
-              {importLoading && (
-                <p className="text-sm text-muted-foreground">
-                  Parsing character sheet...
-                </p>
-              )}
-
-              {importError && (
-                <p className="text-sm text-destructive">{importError}</p>
-              )}
-            </CardContent>
-          </Card>
-        )}
-      </main>
+      <div className="border-t border-border px-4 py-3">
+        <div className="mx-auto max-w-2xl">
+          {typingText && (
+            <p className="mb-1 text-xs text-muted-foreground">{typingText}</p>
+          )}
+          <div className="flex items-end gap-2">
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={handleInput}
+              onKeyDown={handleKeyDown}
+              placeholder="Type a message..."
+              rows={1}
+              className="flex-1 resize-none overflow-hidden rounded-md border border-input bg-background px-3 py-3 text-base placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            <Button
+              onClick={handleSend}
+              disabled={!input.trim()}
+              size="lg"
+              className="h-12 w-12 shrink-0 p-0"
+            >
+              <SendHorizonal className="h-5 w-5" />
+            </Button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

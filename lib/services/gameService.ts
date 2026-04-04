@@ -2,12 +2,20 @@ import {
   collection,
   doc,
   setDoc,
+  updateDoc,
+  addDoc,
+  deleteDoc,
   getDoc,
   getDocs,
   query,
   where,
+  orderBy,
+  onSnapshot,
   serverTimestamp,
+  arrayUnion,
+  arrayRemove,
 } from "firebase/firestore";
+import type { Unsubscribe } from "firebase/firestore";
 import type { CharacterSheet } from "@/lib/services/characterSheetParser";
 import { db } from "@/lib/firebase";
 
@@ -72,7 +80,7 @@ export async function getUserGames(userId: string) {
   const gamesRef = collection(db, "games");
   const snapshot = await getDocs(gamesRef);
 
-  const games: Array<{ id: string; name: string; gameCode: string; createdBy: string; isCreator: boolean }> = [];
+  const games: Array<{ id: string; name: string; gameCode: string; createdBy: string; isCreator: boolean; isStarted: boolean }> = [];
 
   for (const gameDoc of snapshot.docs) {
     const playerRef = doc(db, "games", gameDoc.id, "players", userId);
@@ -86,6 +94,7 @@ export async function getUserGames(userId: string) {
         gameCode: data.gameCode,
         createdBy: data.createdBy,
         isCreator: data.createdBy === userId,
+        isStarted: data.isStarted === true,
       });
     }
   }
@@ -136,6 +145,79 @@ function stripUndefined(obj: unknown): unknown {
     return clean;
   }
   return obj;
+}
+
+export async function saveGameManualUrl(gameId: string, url: string) {
+  await updateDoc(doc(db, "games", gameId), { manualUrl: url });
+}
+
+export interface ChatMessage {
+  id: string;
+  text: string;
+  userId: string;
+  createdAt: number;
+  reactions: Record<string, string[]>; // emoji -> userIds
+}
+
+export async function sendMessage(gameId: string, userId: string, text: string) {
+  await addDoc(collection(db, "games", gameId, "messages"), {
+    text,
+    userId,
+    createdAt: serverTimestamp(),
+  });
+}
+
+export function subscribeToMessages(
+  gameId: string,
+  onMessages: (messages: ChatMessage[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, "games", gameId, "messages"),
+    orderBy("createdAt", "asc")
+  );
+  return onSnapshot(q, (snap) => {
+    onMessages(
+      snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ChatMessage, "id">),
+        createdAt: d.data().createdAt?.toMillis() ?? Date.now(),
+        reactions: d.data().reactions ?? {},
+      }))
+    );
+  });
+}
+
+export async function toggleReaction(
+  gameId: string,
+  messageId: string,
+  emoji: string,
+  userId: string,
+  hasReacted: boolean
+) {
+  const ref = doc(db, "games", gameId, "messages", messageId);
+  await updateDoc(ref, {
+    [`reactions.${emoji}`]: hasReacted
+      ? arrayRemove(userId)
+      : arrayUnion(userId),
+  });
+}
+
+export async function setTyping(gameId: string, userId: string, isTyping: boolean) {
+  const ref = doc(db, "games", gameId, "typing", userId);
+  if (isTyping) {
+    await setDoc(ref, { userId, updatedAt: serverTimestamp() });
+  } else {
+    await deleteDoc(ref);
+  }
+}
+
+export function subscribeToTyping(
+  gameId: string,
+  onTyping: (userIds: string[]) => void
+): Unsubscribe {
+  return onSnapshot(collection(db, "games", gameId, "typing"), (snap) => {
+    onTyping(snap.docs.map((d) => d.id));
+  });
 }
 
 export async function saveCharacter(

@@ -23,7 +23,7 @@ export default function HomePage() {
   const [gameName, setGameName] = useState("");
   const [joinCode, setJoinCode] = useState("");
   const [games, setGames] = useState<
-    Array<{ id: string; name: string; gameCode: string; createdBy: string; isCreator: boolean }>
+    Array<{ id: string; name: string; gameCode: string; createdBy: string; isCreator: boolean; isStarted: boolean }>
   >([]);
   const [gamesLoading, setGamesLoading] = useState(true);
   const [error, setError] = useState("");
@@ -169,7 +169,7 @@ export default function HomePage() {
               <Card
                 key={game.id}
                 className="cursor-pointer transition-colors hover:bg-muted/50"
-                onClick={() => router.push(`/game/${game.id}`)}
+                onClick={() => router.push(game.isStarted ? `/game/${game.id}` : `/game-setup/${game.id}`)}
               >
                 <CardContent className="flex items-center justify-between">
                   <div>

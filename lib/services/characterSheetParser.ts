@@ -1,7 +1,6 @@
 import * as pdfjsLib from "pdfjs-dist";
 
-// Use the CDN-hosted worker matching the installed pdfjs-dist version
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.6.205/pdf.worker.mjs`;
+pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
 export interface CharacterSheet {
   name: string;

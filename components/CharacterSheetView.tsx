@@ -110,7 +110,7 @@ export default function CharacterSheetView({
       {/* Top row: Ability Scores + Combat Stats */}
       <div className="grid gap-6 lg:grid-cols-[auto_1fr]">
         {/* Ability Scores column */}
-        <div className="flex flex-row gap-2 lg:flex-col">
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-1">
           {abilities.map((a) => (
             <AbilityScore key={a.label} {...a} />
           ))}
@@ -170,8 +170,8 @@ export default function CharacterSheetView({
       {character.weapons.length > 0 && (
         <div className="flex flex-col gap-2">
           <SectionHeader>Weapons</SectionHeader>
-          <div className="overflow-auto">
-            <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+            <table className="min-w-100 w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs uppercase text-muted-foreground">
                   <th className="pb-1 pr-4">Name</th>
