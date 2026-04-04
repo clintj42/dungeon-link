@@ -1,0 +1,152 @@
+import {
+  collection,
+  doc,
+  setDoc,
+  getDoc,
+  getDocs,
+  query,
+  where,
+  serverTimestamp,
+} from "firebase/firestore";
+import type { CharacterSheet } from "@/lib/services/characterSheetParser";
+import { db } from "@/lib/firebase";
+
+function generateGameCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+}
+
+export async function createGame(name: string, userId: string) {
+  const gameRef = doc(collection(db, "games"));
+  const gameCode = generateGameCode();
+
+  await setDoc(gameRef, {
+    name,
+    createdBy: userId,
+    gameCode,
+    createdAt: serverTimestamp(),
+  });
+
+  // Auto-add the creator as a player
+  await setDoc(doc(db, "games", gameRef.id, "players", userId), {
+    userId,
+    joinedAt: serverTimestamp(),
+  });
+
+  return { id: gameRef.id, gameCode };
+}
+
+export async function joinGameByCode(gameCode: string, userId: string) {
+  const gamesRef = collection(db, "games");
+  const q = query(gamesRef, where("gameCode", "==", gameCode.toUpperCase()));
+  const snapshot = await getDocs(q);
+
+  if (snapshot.empty) {
+    throw new Error("No game found with that code.");
+  }
+
+  const gameDoc = snapshot.docs[0];
+  const gameId = gameDoc.id;
+
+  // Check if already a player
+  const playerRef = doc(db, "games", gameId, "players", userId);
+  const playerSnap = await getDoc(playerRef);
+
+  if (playerSnap.exists()) {
+    throw new Error("You've already joined this game.");
+  }
+
+  await setDoc(playerRef, {
+    userId,
+    joinedAt: serverTimestamp(),
+  });
+
+  return { id: gameId, ...gameDoc.data() };
+}
+
+export async function getUserGames(userId: string) {
+  const gamesRef = collection(db, "games");
+  const snapshot = await getDocs(gamesRef);
+
+  const games: Array<{ id: string; name: string; gameCode: string; createdBy: string; isCreator: boolean }> = [];
+
+  for (const gameDoc of snapshot.docs) {
+    const playerRef = doc(db, "games", gameDoc.id, "players", userId);
+    const playerSnap = await getDoc(playerRef);
+
+    if (playerSnap.exists()) {
+      const data = gameDoc.data();
+      games.push({
+        id: gameDoc.id,
+        name: data.name,
+        gameCode: data.gameCode,
+        createdBy: data.createdBy,
+        isCreator: data.createdBy === userId,
+      });
+    }
+  }
+
+  return games;
+}
+
+export async function getGame(gameId: string) {
+  const gameSnap = await getDoc(doc(db, "games", gameId));
+  if (!gameSnap.exists()) {
+    throw new Error("Game not found.");
+  }
+  return { id: gameSnap.id, ...gameSnap.data() };
+}
+
+export async function getGamePlayers(gameId: string) {
+  const playersSnap = await getDocs(collection(db, "games", gameId, "players"));
+  return playersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+export async function getGameCharacters(
+  gameId: string
+): Promise<Record<string, CharacterSheet>> {
+  const charsSnap = await getDocs(collection(db, "games", gameId, "characters"));
+  const chars: Record<string, CharacterSheet> = {};
+  for (const d of charsSnap.docs) {
+    chars[d.id] = d.data() as CharacterSheet;
+  }
+  return chars;
+}
+
+export async function getCharacter(
+  gameId: string,
+  userId: string
+): Promise<CharacterSheet | null> {
+  const charSnap = await getDoc(doc(db, "games", gameId, "characters", userId));
+  if (!charSnap.exists()) return null;
+  return charSnap.data() as CharacterSheet;
+}
+
+function stripUndefined(obj: unknown): unknown {
+  if (Array.isArray(obj)) return obj.map(stripUndefined);
+  if (obj !== null && typeof obj === "object") {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      if (v !== undefined) clean[k] = stripUndefined(v);
+    }
+    return clean;
+  }
+  return obj;
+}
+
+export async function saveCharacter(
+  gameId: string,
+  userId: string,
+  sheet: CharacterSheet
+) {
+  const charRef = doc(db, "games", gameId, "characters", userId);
+  await setDoc(charRef, {
+    ...(stripUndefined(sheet) as Record<string, unknown>),
+    userId,
+    updatedAt: serverTimestamp(),
+  });
+}
