@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Card,
@@ -10,8 +10,7 @@ import {
   CardContent,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { saveGameManualUrl } from "@/lib/services/gameService";
+import { saveGameManualKey, getGameCharacters } from "@/lib/services/gameService";
 
 interface Player {
   id: string;
@@ -25,7 +24,7 @@ interface LobbyStepProps {
   characterNames: Record<string, string>;
   currentUserId: string;
   hostUserId: string;
-  initialManualUrl: string;
+  initialManualKey: string;
 }
 
 export default function LobbyStep({
@@ -35,14 +34,37 @@ export default function LobbyStep({
   characterNames,
   currentUserId,
   hostUserId,
-  initialManualUrl,
+  initialManualKey,
 }: LobbyStepProps) {
   const router = useRouter();
   const isHost = currentUserId === hostUserId;
-  const [manualUrl, setManualUrl] = useState(initialManualUrl);
-  const [manualUrlSaved, setManualUrlSaved] = useState(!!initialManualUrl);
-  const [savingUrl, setSavingUrl] = useState(false);
-  const [urlError, setUrlError] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [avatarUrls, setAvatarUrls] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (players.length === 0) return;
+    async function fetchAvatars() {
+      const chars = await getGameCharacters(gameId);
+      const entries = await Promise.all(
+        players
+          .filter((p) => chars[p.id]?.avatarKey)
+          .map(async (p) => {
+            const res = await fetch(
+              `/api/avatar/download-url?gameId=${gameId}&userId=${p.id}`,
+            );
+            const { url } = await res.json();
+            return [p.id, url] as const;
+          }),
+      );
+      setAvatarUrls(Object.fromEntries(entries));
+    }
+    fetchAvatars();
+  }, [gameId, players]);
+
+  const [manualFileName, setManualFileName] = useState("");
+  const [manualSaved, setManualSaved] = useState(!!initialManualKey);
+  const [uploadingManual, setUploadingManual] = useState(false);
+  const [manualError, setManualError] = useState("");
   const [startingGame, setStartingGame] = useState(false);
   const [startError, setStartError] = useState("");
 
@@ -50,22 +72,33 @@ export default function LobbyStep({
     players.length > 0 &&
     players.every((p) => characterNames[p.id] !== undefined);
 
-  const canStartGame = allPlayersReady && manualUrlSaved;
+  const canStartGame = allPlayersReady && manualSaved;
 
-  async function handleSaveManualUrl() {
-    if (!manualUrl.trim()) {
-      setUrlError("Please enter a URL.");
-      return;
-    }
+  async function handleManualFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setManualFileName(file.name);
+    setManualSaved(false);
+    setManualError("");
+    setUploadingManual(true);
     try {
-      setSavingUrl(true);
-      setUrlError("");
-      await saveGameManualUrl(gameId, manualUrl.trim());
-      setManualUrlSaved(true);
+      const res = await fetch("/api/manual/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gameId }),
+      });
+      const { url, key } = await res.json();
+      await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/pdf" },
+        body: file,
+      });
+      await saveGameManualKey(gameId, key);
+      setManualSaved(true);
     } catch {
-      setUrlError("Failed to save the URL.");
+      setManualError("Upload failed. Please try again.");
     } finally {
-      setSavingUrl(false);
+      setUploadingManual(false);
     }
   }
 
@@ -93,30 +126,38 @@ export default function LobbyStep({
           <CardHeader>
             <CardTitle>Game Manual</CardTitle>
             <CardDescription>
-              Provide a URL to the D&D game manual PDF
+              Upload the D&D game manual PDF
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <div className="flex gap-2">
-              <Input
-                type="url"
-                placeholder="https://..."
-                value={manualUrl}
-                onChange={(e) => {
-                  setManualUrl(e.target.value);
-                  setManualUrlSaved(false);
-                }}
-              />
+            <div className="flex items-center gap-3">
               <Button
-                onClick={handleSaveManualUrl}
-                disabled={savingUrl || !manualUrl.trim()}
-                variant={manualUrlSaved ? "outline" : "default"}
+                variant="outline"
+                disabled={uploadingManual}
+                onClick={() => fileInputRef.current?.click()}
               >
-                {manualUrlSaved ? "Saved" : savingUrl ? "Saving..." : "Save"}
+                {uploadingManual ? "Uploading..." : "Choose PDF"}
               </Button>
+              <span className="text-sm text-muted-foreground">
+                {uploadingManual
+                  ? `Uploading ${manualFileName}…`
+                  : manualSaved
+                    ? manualFileName || "Manual uploaded"
+                    : "No file chosen"}
+              </span>
+              {manualSaved && (
+                <span className="text-sm text-primary">Saved</span>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf"
+                className="hidden"
+                onChange={handleManualFileChange}
+              />
             </div>
-            {urlError && (
-              <p className="text-sm text-destructive">{urlError}</p>
+            {manualError && (
+              <p className="text-sm text-destructive">{manualError}</p>
             )}
           </CardContent>
         </Card>
@@ -139,9 +180,18 @@ export default function LobbyStep({
               {players.map((player, index) => (
                 <li
                   key={player.id}
-                  className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
+                  className="flex items-center justify-between rounded-lg border border-border px-4 py-3 text-sm"
                 >
-                  <span className="flex items-center gap-2">
+                  <span className="flex items-center gap-3">
+                    {avatarUrls[player.id] ? (
+                      <img
+                        src={avatarUrls[player.id]}
+                        alt="avatar"
+                        className="h-14 w-14 rounded-full object-cover"
+                      />
+                    ) : (
+                      <div className="h-14 w-14 rounded-full bg-muted" />
+                    )}
                     {player.id === currentUserId
                       ? (characterNames[player.id] ?? "You")
                       : (characterNames[player.id] ?? `Player ${index + 1}`)}

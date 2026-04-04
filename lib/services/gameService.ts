@@ -147,8 +147,8 @@ function stripUndefined(obj: unknown): unknown {
   return obj;
 }
 
-export async function saveGameManualUrl(gameId: string, url: string) {
-  await updateDoc(doc(db, "games", gameId), { manualUrl: url });
+export async function saveGameManualKey(gameId: string, key: string) {
+  await updateDoc(doc(db, "games", gameId), { manualKey: key });
 }
 
 export interface ChatMessage {
@@ -231,4 +231,12 @@ export async function saveCharacter(
     userId,
     updatedAt: serverTimestamp(),
   });
+}
+
+export async function saveAvatarKey(
+  gameId: string,
+  userId: string,
+  avatarKey: string
+) {
+  await updateDoc(doc(db, "games", gameId, "characters", userId), { avatarKey });
 }

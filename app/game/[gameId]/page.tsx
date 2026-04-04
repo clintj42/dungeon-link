@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import Image from "next/image";
 import { useParams } from "next/navigation";
 import { useAuth } from "@/lib/AuthContext/useAuth";
 import { Button } from "@/components/ui/button";
@@ -53,7 +52,7 @@ function getInitials(name: string): string {
 function Avatar({ character }: { character: CharacterInfo | undefined }) {
   if (!character) {
     return (
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
+      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-muted-foreground">
         ?
       </div>
     );
@@ -61,18 +60,16 @@ function Avatar({ character }: { character: CharacterInfo | undefined }) {
 
   if (character.photoUrl) {
     return (
-      <Image
+      <img
         src={character.photoUrl}
         alt={character.name}
-        width={36}
-        height={36}
-        className="shrink-0 rounded-full object-cover"
+        className="h-12 w-12 shrink-0 rounded-full object-cover"
       />
     );
   }
 
   return (
-    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
+    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary/20 text-sm font-semibold text-primary">
       {getInitials(character.name)}
     </div>
   );
@@ -133,7 +130,7 @@ function ReactionPill({
         onMouseLeave={() => setTooltipVisible(false)}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors ${
+        className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition-colors ${
           reacted
             ? "border-primary bg-primary/10 text-primary"
             : "border-border bg-muted text-foreground hover:border-primary/50"
@@ -204,7 +201,7 @@ function MessageRow({
           </span>
         </div>
         <div className="flex items-end gap-2">
-          <div className="rounded-2xl bg-muted px-4 py-2 text-sm text-foreground">
+          <div className="rounded-2xl bg-muted px-4 py-2 text-base text-foreground">
             {msg.text}
           </div>
           <button
@@ -282,11 +279,21 @@ export default function GamePage() {
 
   useEffect(() => {
     if (!gameId) return;
-    getGameCharacters(gameId).then((chars) => {
+    getGameCharacters(gameId).then(async (chars) => {
       const info: Record<string, CharacterInfo> = {};
       for (const [uid, char] of Object.entries(chars)) {
         info[uid] = { name: char.name };
       }
+      // Fetch signed URLs for any characters that have an avatar
+      await Promise.all(
+        Object.entries(chars)
+          .filter(([, char]) => char.avatarKey)
+          .map(async ([uid]) => {
+            const res = await fetch(`/api/avatar/download-url?gameId=${gameId}&userId=${uid}`);
+            const { url } = await res.json();
+            info[uid] = { ...info[uid], photoUrl: url };
+          }),
+      );
       setCharacters(info);
     });
   }, [gameId]);

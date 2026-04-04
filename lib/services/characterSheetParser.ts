@@ -4,6 +4,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
 export interface CharacterSheet {
   name: string;
+  avatarKey?: string;
   class: string;
   level: number;
   species: string;

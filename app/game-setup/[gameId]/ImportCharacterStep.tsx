@@ -45,9 +45,8 @@ export default function ImportCharacterStep({
       setImportLoading(true);
       setImportError("");
 
-      const { parseCharacterSheet } = await import(
-        "@/lib/services/characterSheetParser"
-      );
+      const { parseCharacterSheet } =
+        await import("@/lib/services/characterSheetParser");
       const sheet = await parseCharacterSheet(file);
       await saveCharacter(gameId, userId, sheet);
       onCharacterImported(sheet);
@@ -96,7 +95,7 @@ export default function ImportCharacterStep({
       )}
 
       <Button onClick={onNext} disabled={!character}>
-        Next: View Lobby
+        Next: Upload Avatar Image
       </Button>
     </div>
   );

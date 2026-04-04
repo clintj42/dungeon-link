@@ -12,9 +12,10 @@ import {
 } from "@/lib/services/gameService";
 import type { CharacterSheet } from "@/lib/services/characterSheetParser";
 import ImportCharacterStep from "./ImportCharacterStep";
+import PhotoUploadStep from "./PhotoUploadStep";
 import LobbyStep from "./LobbyStep";
 
-type Step = "import-character" | "lobby";
+type Step = "import-character" | "photo-upload" | "lobby";
 
 export default function GameSetupPage() {
   const params = useParams<{ gameId: string }>();
@@ -59,7 +60,7 @@ export default function GameSetupPage() {
       setPlayers(playerData as Array<{ id: string; userId: string }>);
       if (charData) {
         setCharacter(charData);
-        setStep("lobby");
+        setStep(charData.avatarKey ? "lobby" : "photo-upload");
       }
       const names: Record<string, string> = {};
       for (const [uid, char] of Object.entries(allChars)) {
@@ -132,7 +133,16 @@ export default function GameSetupPage() {
             userId={user!.uid}
             character={character}
             onCharacterImported={handleCharacterImported}
+            onNext={() => setStep("photo-upload")}
+          />
+        )}
+
+        {step === "photo-upload" && (
+          <PhotoUploadStep
+            gameId={gameId!}
+            userId={user!.uid}
             onNext={() => setStep("lobby")}
+            onBack={() => setStep("import-character")}
           />
         )}
 
@@ -144,7 +154,7 @@ export default function GameSetupPage() {
             characterNames={characterNames}
             currentUserId={user!.uid}
             hostUserId={game.createdBy as string}
-            initialManualUrl={(game.manualUrl as string) ?? ""}
+            initialManualKey={(game.manualKey as string) ?? ""}
           />
         )}
       </main>
