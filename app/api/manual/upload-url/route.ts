@@ -20,10 +20,7 @@ export async function POST(request: NextRequest) {
     ContentType: "application/pdf",
   });
 
-  const url = await getSignedUrl(s3, command, {
-    expiresIn: EXPIRES_IN,
-    unhoistableHeaders: new Set(["x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"]),
-  });
+  const url = await getSignedUrl(s3, command, { expiresIn: EXPIRES_IN });
 
   return Response.json({ url, key });
 }

@@ -4,9 +4,11 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { useParams } from "next/navigation";
 import { useAuth } from "@/lib/AuthContext/useAuth";
 import { Button } from "@/components/ui/button";
-import { SendHorizonal, SmilePlus } from "lucide-react";
+import { Sidebar } from "@/components/Sidebar";
+import { Loader2, SendHorizonal, SmilePlus } from "lucide-react";
 import Picker from "@emoji-mart/react";
 import data from "@emoji-mart/data";
+import ReactMarkdown from "react-markdown";
 import {
   sendMessage,
   subscribeToMessages,
@@ -49,7 +51,13 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
-function Avatar({ character }: { character: CharacterInfo | undefined }) {
+function Avatar({
+  character,
+  isDm,
+}: {
+  character: CharacterInfo | undefined;
+  isDm?: boolean;
+}) {
   if (!character) {
     return (
       <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-muted-foreground">
@@ -58,8 +66,17 @@ function Avatar({ character }: { character: CharacterInfo | undefined }) {
     );
   }
 
+  if (isDm) {
+    return (
+      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent/20 text-sm font-semibold text-accent">
+        DM
+      </div>
+    );
+  }
+
   if (character.photoUrl) {
     return (
+      // eslint-disable-next-line @next/next/no-img-element
       <img
         src={character.photoUrl}
         alt={character.name}
@@ -188,21 +205,26 @@ function MessageRow({
     ([, uids]) => uids.length > 0,
   );
 
+  const isDm = msg.userId === "dm";
+  const displayCharacter: CharacterInfo | undefined = isDm
+    ? { name: "Dungeon Master" }
+    : character;
+
   return (
     <div className="group flex items-start gap-3">
-      <Avatar character={character} />
+      <Avatar character={displayCharacter} isDm={isDm} />
       <div className="flex flex-col gap-1">
         <div className="flex items-baseline gap-2">
           <span className="text-sm font-semibold">
-            {character?.name ?? "Unknown"}
+            {displayCharacter?.name ?? "Unknown"}
           </span>
           <span className="text-xs text-muted-foreground">
             {formatTimestamp(msg.createdAt)}
           </span>
         </div>
         <div className="flex items-end gap-2">
-          <div className="rounded-2xl bg-muted px-4 py-2 text-base text-foreground">
-            {msg.text}
+          <div className="prose prose-invert prose-sm max-w-none rounded-2xl bg-muted px-5 py-5 text-base text-foreground">
+            <ReactMarkdown>{msg.text}</ReactMarkdown>
           </div>
           <button
             onClick={() => setPickerOpen((v) => !v)}
@@ -261,19 +283,31 @@ export default function GamePage() {
   );
   const [typingUserIds, setTypingUserIds] = useState<string[]>([]);
   const [input, setInput] = useState("");
+  const [dmThinking, setDmThinking] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unsubMessagesRef = useRef<(() => void) | null>(null);
+  const unsubTypingRef = useRef<(() => void) | null>(null);
+
+  const cleanupSubscriptions = useCallback(() => {
+    unsubMessagesRef.current?.();
+    unsubMessagesRef.current = null;
+    unsubTypingRef.current?.();
+    unsubTypingRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (!gameId) return;
     const unsub = subscribeToMessages(gameId, setMessages);
+    unsubMessagesRef.current = unsub;
     return unsub;
   }, [gameId]);
 
   useEffect(() => {
     if (!gameId) return;
     const unsub = subscribeToTyping(gameId, setTypingUserIds);
+    unsubTypingRef.current = unsub;
     return unsub;
   }, [gameId]);
 
@@ -289,7 +323,9 @@ export default function GamePage() {
         Object.entries(chars)
           .filter(([, char]) => char.avatarKey)
           .map(async ([uid]) => {
-            const res = await fetch(`/api/avatar/download-url?gameId=${gameId}&userId=${uid}`);
+            const res = await fetch(
+              `/api/avatar/download-url?gameId=${gameId}&userId=${uid}`,
+            );
             const { url } = await res.json();
             info[uid] = { ...info[uid], photoUrl: url };
           }),
@@ -334,6 +370,24 @@ export default function GamePage() {
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     await setTyping(gameId, user.uid, false);
     await sendMessage(gameId, user.uid, text);
+    setDmThinking(true);
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gameId, userId: user.uid, message: text }),
+      });
+      // Read the stream to completion so the connection stays open
+      if (res.body) {
+        const reader = res.body.getReader();
+        while (true) {
+          const { done } = await reader.read();
+          if (done) break;
+        }
+      }
+    } finally {
+      setDmThinking(false);
+    }
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -354,51 +408,66 @@ export default function GamePage() {
           : null;
 
   return (
-    <div className="flex h-svh flex-col">
-      <div className="flex-1 overflow-y-auto px-4 py-4">
-        <div className="mx-auto flex max-w-2xl flex-col gap-4">
-          {messages.length === 0 && (
-            <p className="text-center text-sm text-muted-foreground">
-              No messages yet.
-            </p>
-          )}
-          {messages.map((msg) => (
-            <MessageRow
-              key={msg.id}
-              msg={msg}
-              character={characters[msg.userId]}
-              characters={characters}
-              currentUserId={user?.uid ?? ""}
-              gameId={gameId}
-            />
-          ))}
-          <div ref={bottomRef} />
+    <div className="flex h-svh">
+      <Sidebar onBeforeLogout={cleanupSubscriptions} />
+      <div className="flex flex-1 flex-col">
+        <div className="flex-1 overflow-y-auto px-4 py-4">
+          <div className="mx-auto flex max-w-6xl flex-col gap-4">
+            {messages.length === 0 && (
+              <div className="flex flex-col items-center gap-3 py-12">
+                <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                <p className="text-sm text-muted-foreground">
+                  The DM is preparing the adventure...
+                </p>
+              </div>
+            )}
+            {messages.map((msg) => (
+              <MessageRow
+                key={msg.id}
+                msg={msg}
+                character={characters[msg.userId]}
+                characters={characters}
+                currentUserId={user?.uid ?? ""}
+                gameId={gameId}
+              />
+            ))}
+            <div ref={bottomRef} />
+          </div>
         </div>
-      </div>
 
-      <div className="border-t border-border px-4 py-3">
-        <div className="mx-auto max-w-2xl">
-          {typingText && (
-            <p className="mb-1 text-xs text-muted-foreground">{typingText}</p>
-          )}
-          <div className="flex items-end gap-2">
-            <textarea
-              ref={textareaRef}
-              value={input}
-              onChange={handleInput}
-              onKeyDown={handleKeyDown}
-              placeholder="Type a message..."
-              rows={1}
-              className="flex-1 resize-none overflow-hidden rounded-md border border-input bg-background px-3 py-3 text-base placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            />
-            <Button
-              onClick={handleSend}
-              disabled={!input.trim()}
-              size="lg"
-              className="h-12 w-12 shrink-0 p-0"
-            >
-              <SendHorizonal className="h-5 w-5" />
-            </Button>
+        <div className="border-t border-border px-4 py-3">
+          <div className="mx-auto max-w-2xl">
+            {(typingText || dmThinking) && (
+              <p className="mb-1 text-xs text-muted-foreground">
+                {dmThinking ? "DM is thinking..." : typingText}
+              </p>
+            )}
+            <div className="flex items-end gap-2">
+              <textarea
+                ref={textareaRef}
+                value={input}
+                onChange={handleInput}
+                onKeyDown={handleKeyDown}
+                placeholder={
+                  messages.length === 0
+                    ? "Waiting for adventure to begin..."
+                    : dmThinking
+                      ? "DM is thinking..."
+                      : "Type a message..."
+                }
+                disabled={messages.length === 0 || dmThinking}
+                rows={1}
+                className="flex-1 resize-none overflow-hidden rounded-md border border-input bg-background px-3 py-3 text-base placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              <Button
+                onClick={handleSend}
+                disabled={!input.trim() || messages.length === 0 || dmThinking}
+                size="lg"
+                className="h-12 w-12 shrink-0 p-0"
+              >
+                <SendHorizonal className="h-5 w-5" />
+              </Button>
+            </div>
           </div>
         </div>
       </div>

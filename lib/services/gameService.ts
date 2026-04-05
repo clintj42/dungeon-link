@@ -220,6 +220,39 @@ export function subscribeToTyping(
   });
 }
 
+export function subscribeToGame(
+  gameId: string,
+  onGame: (data: Record<string, unknown>) => void
+): Unsubscribe {
+  return onSnapshot(doc(db, "games", gameId), (snap) => {
+    if (snap.exists()) {
+      onGame({ id: snap.id, ...snap.data() });
+    }
+  });
+}
+
+export function subscribeToCharacters(
+  gameId: string,
+  onCharacters: (characters: Record<string, CharacterSheet>) => void
+): Unsubscribe {
+  return onSnapshot(collection(db, "games", gameId, "characters"), (snap) => {
+    const chars: Record<string, CharacterSheet> = {};
+    for (const d of snap.docs) {
+      chars[d.id] = d.data() as CharacterSheet;
+    }
+    onCharacters(chars);
+  });
+}
+
+export function subscribeToPlayers(
+  gameId: string,
+  onPlayers: (players: Array<{ id: string; userId: string }>) => void
+): Unsubscribe {
+  return onSnapshot(collection(db, "games", gameId, "players"), (snap) => {
+    onPlayers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as { id: string; userId: string })));
+  });
+}
+
 export async function saveCharacter(
   gameId: string,
   userId: string,

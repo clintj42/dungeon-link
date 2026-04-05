@@ -10,7 +10,12 @@ import {
   CardContent,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { saveGameManualKey, getGameCharacters } from "@/lib/services/gameService";
+import {
+  saveGameManualKey,
+  subscribeToCharacters,
+  subscribeToGame,
+  subscribeToPlayers,
+} from "@/lib/services/gameService";
 
 interface Player {
   id: string;
@@ -20,51 +25,91 @@ interface Player {
 interface LobbyStepProps {
   gameId: string;
   gameCode: string;
-  players: Player[];
-  characterNames: Record<string, string>;
+  initialPlayers: Player[];
+  initialCharacterNames: Record<string, string>;
   currentUserId: string;
   hostUserId: string;
   initialManualKey: string;
+  initialManualJsonKey: string;
 }
 
 export default function LobbyStep({
   gameId,
   gameCode,
-  players,
-  characterNames,
+  initialPlayers,
+  initialCharacterNames,
   currentUserId,
   hostUserId,
   initialManualKey,
+  initialManualJsonKey,
 }: LobbyStepProps) {
   const router = useRouter();
   const isHost = currentUserId === hostUserId;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [players, setPlayers] = useState<Player[]>(initialPlayers);
+  const [characterNames, setCharacterNames] = useState<Record<string, string>>(
+    initialCharacterNames,
+  );
   const [avatarUrls, setAvatarUrls] = useState<Record<string, string>>({});
 
+  // Track which avatarKeys we've already fetched URLs for
+  const fetchedAvatarKeysRef = useRef<Record<string, string>>({});
+
+  // Redirect all players when the game starts, and track module processing
   useEffect(() => {
-    if (players.length === 0) return;
-    async function fetchAvatars() {
-      const chars = await getGameCharacters(gameId);
-      const entries = await Promise.all(
-        players
-          .filter((p) => chars[p.id]?.avatarKey)
-          .map(async (p) => {
-            const res = await fetch(
-              `/api/avatar/download-url?gameId=${gameId}&userId=${p.id}`,
-            );
-            const { url } = await res.json();
-            return [p.id, url] as const;
-          }),
-      );
-      setAvatarUrls(Object.fromEntries(entries));
-    }
-    fetchAvatars();
-  }, [gameId, players]);
+    const unsub = subscribeToGame(gameId, (data) => {
+      if (data.isStarted) {
+        router.push(`/game/${gameId}`);
+      }
+      if (data.manualJsonKey) {
+        setModuleProcessed(true);
+      }
+    });
+    return unsub;
+  }, [gameId, router]);
+
+  // Real-time player subscription
+  useEffect(() => {
+    const unsub = subscribeToPlayers(gameId, (livePlayers) => {
+      setPlayers(livePlayers);
+    });
+    return unsub;
+  }, [gameId]);
+
+  // Real-time character subscription
+  useEffect(() => {
+    const unsub = subscribeToCharacters(gameId, (chars) => {
+      const names: Record<string, string> = {};
+      for (const [uid, char] of Object.entries(chars)) {
+        names[uid] = char.name;
+      }
+      setCharacterNames(names);
+
+      // Fetch avatar URLs for any new/changed avatarKeys
+      for (const [uid, char] of Object.entries(chars)) {
+        if (
+          char.avatarKey &&
+          fetchedAvatarKeysRef.current[uid] !== char.avatarKey
+        ) {
+          fetchedAvatarKeysRef.current[uid] = char.avatarKey;
+          fetch(`/api/avatar/download-url?gameId=${gameId}&userId=${uid}`)
+            .then((res) => res.json())
+            .then(({ url }) => {
+              setAvatarUrls((prev) => ({ ...prev, [uid]: url }));
+            });
+        }
+      }
+    });
+    return unsub;
+  }, [gameId]);
 
   const [manualFileName, setManualFileName] = useState("");
   const [manualSaved, setManualSaved] = useState(!!initialManualKey);
   const [uploadingManual, setUploadingManual] = useState(false);
   const [manualError, setManualError] = useState("");
+  const [processingModule, setProcessingModule] = useState(false);
+  const [moduleProcessed, setModuleProcessed] = useState(!!initialManualJsonKey);
+  const [processError, setProcessError] = useState("");
   const [startingGame, setStartingGame] = useState(false);
   const [startError, setStartError] = useState("");
 
@@ -72,9 +117,11 @@ export default function LobbyStep({
     players.length > 0 &&
     players.every((p) => characterNames[p.id] !== undefined);
 
-  const canStartGame = allPlayersReady && manualSaved;
+  const canStartGame = allPlayersReady;
 
-  async function handleManualFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleManualFileChange(
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) {
     const file = e.target.files?.[0];
     if (!file) return;
     setManualFileName(file.name);
@@ -102,6 +149,24 @@ export default function LobbyStep({
     }
   }
 
+  async function handleProcessModule() {
+    try {
+      setProcessingModule(true);
+      setProcessError("");
+      const res = await fetch("/api/prepare-module", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gameId }),
+      });
+      if (!res.ok) throw new Error();
+      setModuleProcessed(true);
+    } catch {
+      setProcessError("Failed to process module. Please try again.");
+    } finally {
+      setProcessingModule(false);
+    }
+  }
+
   async function handleStartGame() {
     try {
       setStartingGame(true);
@@ -125,9 +190,7 @@ export default function LobbyStep({
         <Card>
           <CardHeader>
             <CardTitle>Game Manual</CardTitle>
-            <CardDescription>
-              Upload the D&D game manual PDF
-            </CardDescription>
+            <CardDescription>Upload the D&D game manual PDF</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-center gap-3">
@@ -156,8 +219,19 @@ export default function LobbyStep({
                 onChange={handleManualFileChange}
               />
             </div>
+            {manualSaved && (
+              <Button
+                disabled={processingModule}
+                onClick={handleProcessModule}
+              >
+                {processingModule ? "Processing..." : "Process"}
+              </Button>
+            )}
             {manualError && (
               <p className="text-sm text-destructive">{manualError}</p>
+            )}
+            {processError && (
+              <p className="text-sm text-destructive">{processError}</p>
             )}
           </CardContent>
         </Card>
@@ -184,6 +258,7 @@ export default function LobbyStep({
                 >
                   <span className="flex items-center gap-3">
                     {avatarUrls[player.id] ? (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={avatarUrls[player.id]}
                         alt="avatar"

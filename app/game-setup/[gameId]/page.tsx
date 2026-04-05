@@ -45,6 +45,7 @@ export default function GameSetupPage() {
     if (gameId && user) {
       loadGame();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId, user]);
 
   async function loadGame() {
@@ -123,7 +124,9 @@ export default function GameSetupPage() {
             {game.name as string}
           </h1>
           <p className="text-sm text-muted-foreground">
-            {game.createdBy === user?.uid ? "You are the host" : "You are a player"}
+            {game.createdBy === user?.uid
+              ? "You are the host"
+              : "You are a player"}
           </p>
         </div>
 
@@ -150,11 +153,12 @@ export default function GameSetupPage() {
           <LobbyStep
             gameId={gameId!}
             gameCode={game.gameCode as string}
-            players={players}
-            characterNames={characterNames}
+            initialPlayers={players}
+            initialCharacterNames={characterNames}
             currentUserId={user!.uid}
             hostUserId={game.createdBy as string}
             initialManualKey={(game.manualKey as string) ?? ""}
+            initialManualJsonKey={(game.manualJsonKey as string) ?? ""}
           />
         )}
       </main>
