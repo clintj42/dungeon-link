@@ -1,286 +1,31 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/AuthContext/useAuth";
 import { Button } from "@/components/ui/button";
 import { Sidebar } from "@/components/Sidebar";
-import { Loader2, SendHorizonal, SmilePlus } from "lucide-react";
-import Picker from "@emoji-mart/react";
-import data from "@emoji-mart/data";
-import ReactMarkdown from "react-markdown";
+import { MessageList } from "@/components/MessageList";
+import { Loader2, SendHorizonal } from "lucide-react";
 import {
   sendMessage,
   subscribeToMessages,
   subscribeToTyping,
   setTyping,
-  toggleReaction,
   getGameCharacters,
+  subscribeToGame,
   type ChatMessage,
 } from "@/lib/services/gameService";
-
-interface CharacterInfo {
-  name: string;
-  photoUrl?: string;
-}
-
-function formatTimestamp(ms: number): string {
-  const date = new Date(ms);
-  const now = new Date();
-  const isToday =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-
-  if (isToday) {
-    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  }
-  return (
-    date.toLocaleDateString([], { month: "short", day: "numeric" }) +
-    " " +
-    date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-  );
-}
-
-function getInitials(name: string): string {
-  return name
-    .split(" ")
-    .map((w) => w[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
-}
-
-function Avatar({
-  character,
-  isDm,
-}: {
-  character: CharacterInfo | undefined;
-  isDm?: boolean;
-}) {
-  if (!character) {
-    return (
-      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-muted-foreground">
-        ?
-      </div>
-    );
-  }
-
-  if (isDm) {
-    return (
-      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent/20 text-sm font-semibold text-accent">
-        DM
-      </div>
-    );
-  }
-
-  if (character.photoUrl) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={character.photoUrl}
-        alt={character.name}
-        className="h-12 w-12 shrink-0 rounded-full object-cover"
-      />
-    );
-  }
-
-  return (
-    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary/20 text-sm font-semibold text-primary">
-      {getInitials(character.name)}
-    </div>
-  );
-}
-
-function formatReactorNames(
-  uids: string[],
-  characters: Record<string, CharacterInfo>,
-): string {
-  const names = uids.map((uid) => characters[uid]?.name ?? "Someone");
-  if (names.length === 1) return `${names[0]} reacted`;
-  if (names.length === 2) return `${names[0]} and ${names[1]} reacted`;
-  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]} reacted`;
-}
-
-interface ReactionPillProps {
-  emoji: string;
-  uids: string[];
-  reacted: boolean;
-  characters: Record<string, CharacterInfo>;
-  onToggle: () => void;
-}
-
-function ReactionPill({
-  emoji,
-  uids,
-  reacted,
-  characters,
-  onToggle,
-}: ReactionPillProps) {
-  const [tooltipVisible, setTooltipVisible] = useState(false);
-  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  function handleTouchStart() {
-    longPressTimer.current = setTimeout(() => setTooltipVisible(true), 500);
-  }
-
-  function handleTouchEnd() {
-    if (longPressTimer.current) clearTimeout(longPressTimer.current);
-  }
-
-  return (
-    <div className="relative">
-      {tooltipVisible && (
-        <div
-          className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-xl bg-popover px-3 py-2 shadow-lg"
-          style={{ minWidth: "120px", maxWidth: "200px" }}
-        >
-          <div className="mb-1 text-center text-2xl">{emoji}</div>
-          <p className="text-center text-xs text-foreground">
-            {formatReactorNames(uids, characters)}
-          </p>
-        </div>
-      )}
-      <button
-        onClick={onToggle}
-        onMouseEnter={() => setTooltipVisible(true)}
-        onMouseLeave={() => setTooltipVisible(false)}
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition-colors ${
-          reacted
-            ? "border-primary bg-primary/10 text-primary"
-            : "border-border bg-muted text-foreground hover:border-primary/50"
-        }`}
-      >
-        {emoji} {uids.length}
-      </button>
-    </div>
-  );
-}
-
-interface MessageRowProps {
-  msg: ChatMessage;
-  character: CharacterInfo | undefined;
-  characters: Record<string, CharacterInfo>;
-  currentUserId: string;
-  gameId: string;
-}
-
-function MessageRow({
-  msg,
-  character,
-  characters,
-  currentUserId,
-  gameId,
-}: MessageRowProps) {
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const pickerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!pickerOpen) return;
-    function handleClick(e: MouseEvent) {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
-        setPickerOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, [pickerOpen]);
-
-  async function handleEmojiSelect(emoji: { native: string }) {
-    setPickerOpen(false);
-    const hasReacted =
-      msg.reactions[emoji.native]?.includes(currentUserId) ?? false;
-    await toggleReaction(
-      gameId,
-      msg.id,
-      emoji.native,
-      currentUserId,
-      hasReacted,
-    );
-  }
-
-  const reactionEntries = Object.entries(msg.reactions).filter(
-    ([, uids]) => uids.length > 0,
-  );
-
-  const isDm = msg.userId === "dm";
-  const displayCharacter: CharacterInfo | undefined = isDm
-    ? { name: "Dungeon Master" }
-    : character;
-
-  return (
-    <div className="group flex items-start gap-3">
-      <Avatar character={displayCharacter} isDm={isDm} />
-      <div className="flex flex-col gap-1">
-        <div className="flex items-baseline gap-2">
-          <span className="text-sm font-semibold">
-            {displayCharacter?.name ?? "Unknown"}
-          </span>
-          <span className="text-xs text-muted-foreground">
-            {formatTimestamp(msg.createdAt)}
-          </span>
-        </div>
-        <div className="flex items-end gap-2">
-          <div className="prose prose-invert prose-sm max-w-none rounded-2xl bg-muted px-5 py-5 text-base text-foreground">
-            <ReactMarkdown>{msg.text}</ReactMarkdown>
-          </div>
-          <button
-            onClick={() => setPickerOpen((v) => !v)}
-            className="mb-1 text-muted-foreground transition-opacity hover:text-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-          >
-            <SmilePlus className="h-4 w-4" />
-          </button>
-        </div>
-
-        {reactionEntries.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {reactionEntries.map(([emoji, uids]) => (
-              <ReactionPill
-                key={emoji}
-                emoji={emoji}
-                uids={uids}
-                reacted={uids.includes(currentUserId)}
-                characters={characters}
-                onToggle={() =>
-                  toggleReaction(
-                    gameId,
-                    msg.id,
-                    emoji,
-                    currentUserId,
-                    uids.includes(currentUserId),
-                  )
-                }
-              />
-            ))}
-          </div>
-        )}
-
-        {pickerOpen && (
-          <div ref={pickerRef} className="relative z-50">
-            <Picker
-              data={data}
-              onEmojiSelect={handleEmojiSelect}
-              theme="dark"
-              previewPosition="none"
-            />
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+import type { CharacterSheet } from "@/lib/services/characterSheetParser";
 
 export default function GamePage() {
   const params = useParams<{ gameId: string }>();
   const gameId = params.gameId;
+  const router = useRouter();
   const { user } = useAuth();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [characters, setCharacters] = useState<Record<string, CharacterInfo>>(
-    {},
-  );
+  const [characters, setCharacters] = useState<Record<string, CharacterSheet>>({});
   const [typingUserIds, setTypingUserIds] = useState<string[]>([]);
   const [input, setInput] = useState("");
   const [dmThinking, setDmThinking] = useState(false);
@@ -299,6 +44,15 @@ export default function GamePage() {
 
   useEffect(() => {
     if (!gameId) return;
+    return subscribeToGame(gameId, (game) => {
+      if (game.activeCombatId) {
+        router.push(`/game/${gameId}/combat?combatId=${game.activeCombatId}`);
+      }
+    });
+  }, [gameId, router]);
+
+  useEffect(() => {
+    if (!gameId) return;
     const unsub = subscribeToMessages(gameId, setMessages);
     unsubMessagesRef.current = unsub;
     return unsub;
@@ -314,11 +68,6 @@ export default function GamePage() {
   useEffect(() => {
     if (!gameId) return;
     getGameCharacters(gameId).then(async (chars) => {
-      const info: Record<string, CharacterInfo> = {};
-      for (const [uid, char] of Object.entries(chars)) {
-        info[uid] = { name: char.name };
-      }
-      // Fetch signed URLs for any characters that have an avatar
       await Promise.all(
         Object.entries(chars)
           .filter(([, char]) => char.avatarKey)
@@ -327,10 +76,10 @@ export default function GamePage() {
               `/api/avatar/download-url?gameId=${gameId}&userId=${uid}`,
             );
             const { url } = await res.json();
-            info[uid] = { ...info[uid], photoUrl: url };
+            chars[uid] = { ...chars[uid], photoUrl: url };
           }),
       );
-      setCharacters(info);
+      setCharacters(chars);
     });
   }, [gameId]);
 
@@ -338,7 +87,6 @@ export default function GamePage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, typingUserIds]);
 
-  // Clear typing on unmount
   useEffect(() => {
     return () => {
       if (user && gameId) setTyping(gameId, user.uid, false);
@@ -377,7 +125,16 @@ export default function GamePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ gameId, userId: user.uid, message: text }),
       });
-      // Read the stream to completion so the connection stays open
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const data = await res.json();
+        if (data.type === "combat_initiated") {
+          router.push(`/game/${gameId}/combat?combatId=${data.combatId}`);
+          return;
+        }
+      }
+
       if (res.body) {
         const reader = res.body.getReader();
         while (true) {
@@ -421,16 +178,12 @@ export default function GamePage() {
                 </p>
               </div>
             )}
-            {messages.map((msg) => (
-              <MessageRow
-                key={msg.id}
-                msg={msg}
-                character={characters[msg.userId]}
-                characters={characters}
-                currentUserId={user?.uid ?? ""}
-                gameId={gameId}
-              />
-            ))}
+            <MessageList
+              messages={messages}
+              characters={characters}
+              currentUserId={user?.uid ?? ""}
+              gameId={gameId}
+            />
             <div ref={bottomRef} />
           </div>
         </div>

@@ -108,8 +108,41 @@ export const initiateCombatTool: Anthropic.Tool = {
           "on their first turn and cannot take reactions until that turn ends. " +
           "Use character names for players and enemy names for monsters.",
       },
+      grid: {
+        type: "object",
+        description:
+          "The battle grid. Each cell is a 5ft square. Place creatures logically " +
+          "based on the narrative (e.g. ambushers behind cover, players on a road). " +
+          "Use positions that make tactical sense for the encounter.",
+        properties: {
+          width: {
+            type: "number",
+            description: "Grid width in cells (typically 10-20)",
+          },
+          height: {
+            type: "number",
+            description: "Grid height in cells (typically 10-20)",
+          },
+          positions: {
+            type: "array",
+            description:
+              "Starting positions for all creatures. Use character names for players " +
+              "and enemy names for monsters (e.g. 'Goblin 1', 'Goblin 2' when count > 1).",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string", description: "Creature name" },
+                x: { type: "number", description: "Column (0-indexed)" },
+                y: { type: "number", description: "Row (0-indexed)" },
+              },
+              required: ["name", "x", "y"],
+            },
+          },
+        },
+        required: ["width", "height", "positions"],
+      },
     },
-    required: ["description", "enemies"],
+    required: ["description", "enemies", "grid"],
   },
 };
 
@@ -136,10 +169,23 @@ export interface CombatEnemy {
   special_abilities?: string[];
 }
 
+export interface GridPosition {
+  name: string;
+  x: number;
+  y: number;
+}
+
+export interface CombatGrid {
+  width: number;
+  height: number;
+  positions: GridPosition[];
+}
+
 export interface InitiateCombatInput {
   description: string;
   enemies: CombatEnemy[];
   surprised?: string[];
+  grid: CombatGrid;
 }
 
 interface CharacterData {
@@ -252,6 +298,7 @@ export async function handleInitiateCombat(
     description: input.description,
     initiative: combatants,
     enemies: enemyInstances,
+    grid: input.grid,
     log: [],
     createdAt: FieldValue.serverTimestamp(),
   };

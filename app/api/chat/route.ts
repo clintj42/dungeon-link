@@ -71,7 +71,7 @@ CRITICAL RULES:
 - Reference player characters by their character names.
 - When a situation calls for a dice roll, use the roll_dice tool. Do not make up roll results. After a roll, state the outcome in one sentence.
 - Do not recap what just happened. Do not repeat information the players already know. Just move the story forward.
-- COMBAT: When an encounter begins, use the initiate_combat tool with full enemy stat blocks. Do NOT run combat yourself — no attack rolls, damage, or HP tracking. The game system handles all combat mechanics. After calling the tool, narrate the scene and tell players combat has begun.
+- COMBAT: When an encounter begins, use the initiate_combat tool with full enemy stat blocks. Do NOT run combat yourself — no attack rolls, damage, or HP tracking. The game system handles all combat mechanics. After calling initiate_combat, do NOT say anything else — the system takes over completely.
 
 THE PLAYER CHARACTERS:
 ${JSON.stringify(characters, null, 2)}`,
@@ -81,6 +81,7 @@ ${JSON.stringify(characters, null, 2)}`,
   // Handle tool use rounds (non-streamed) before the final streamed response
   let messages = conversationHistory;
   let needsToolLoop = true;
+  let combatInitiated: { combatId: string; description: string } | null = null;
 
   while (needsToolLoop) {
     const checkResponse = await client.messages.create({
@@ -116,11 +117,12 @@ ${JSON.stringify(characters, null, 2)}`,
           content: JSON.stringify(result),
         });
       } else if (block.type === "tool_use" && block.name === "initiate_combat") {
-        const result = await handleInitiateCombat(
-          block.input as InitiateCombatInput,
-          gameId,
-          characters,
-        );
+        const input = block.input as InitiateCombatInput;
+        const result = await handleInitiateCombat(input, gameId, characters);
+        combatInitiated = {
+          combatId: result.combatId,
+          description: input.description,
+        };
         toolResults.push({
           type: "tool_result",
           tool_use_id: block.id,
@@ -129,7 +131,21 @@ ${JSON.stringify(characters, null, 2)}`,
       }
     }
 
+    // If combat was initiated, stop the tool loop — don't let the AI respond
+    if (combatInitiated) {
+      break;
+    }
+
     messages = [...messages, { role: "user", content: toolResults }];
+  }
+
+  // If combat was initiated, return the combat ID and let the frontend take over
+  if (combatInitiated) {
+    return Response.json({
+      type: "combat_initiated",
+      combatId: combatInitiated.combatId,
+      description: combatInitiated.description,
+    });
   }
 
   // Create the DM message doc upfront so all players see it via Firestore subscription

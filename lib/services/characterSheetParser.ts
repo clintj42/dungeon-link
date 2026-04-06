@@ -5,6 +5,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 export interface CharacterSheet {
   name: string;
   avatarKey?: string;
+  photoUrl?: string;
   class: string;
   level: number;
   species: string;
@@ -267,7 +268,7 @@ export async function parseCharacterSheet(
     initiative: parseSignedNumber(getField(f, "Init")),
     speed: getField(f, "Speed"),
     maxHp: parseNumber(getField(f, "MaxHP")),
-    currentHp: parseNumber(getField(f, "CurrentHP")),
+    currentHp: parseNumber(getField(f, "MaxHP")),
     hitDice: getField(f, "Total"),
     proficiencyBonus: parseSignedNumber(getField(f, "ProfBonus")),
     passivePerception: parseNumber(getField(f, "Passive1")),

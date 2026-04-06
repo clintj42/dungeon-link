@@ -31,14 +31,28 @@ service cloud.firestore {
                       && request.resource.data.userId == request.auth.uid
                       && exists(/databases/$(database)/documents/games/$(gameId)/players/$(request.auth.uid));
 
-        allow update, delete: if request.auth != null
-                              && characterId == request.auth.uid;
+        allow update: if request.auth != null
+                      && (characterId == request.auth.uid
+                          || (exists(/databases/$(database)/documents/games/$(gameId)/players/$(request.auth.uid))
+                              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["currentHp"])));
+
+        allow delete: if request.auth != null
+                      && characterId == request.auth.uid;
       }
 
       match /typing/{userId} {
         allow read: if request.auth != null;
         allow write: if request.auth != null && userId == request.auth.uid;
         allow delete: if request.auth != null && userId == request.auth.uid;
+      }
+
+      match /combat/{combatId} {
+        allow read: if request.auth != null
+                    && exists(/databases/$(database)/documents/games/$(gameId)/players/$(request.auth.uid));
+
+        allow update: if request.auth != null
+                      && exists(/databases/$(database)/documents/games/$(gameId)/players/$(request.auth.uid))
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["grid", "enemies", "currentTurnIndex", "round"]);
       }
 
       match /messages/{messageId} {
