@@ -1,4 +1,4 @@
-import { doc, onSnapshot, runTransaction } from "firebase/firestore";
+import { doc, collection, onSnapshot, runTransaction, getDocs } from "firebase/firestore";
 import type { Unsubscribe } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 
@@ -41,7 +41,7 @@ export interface CombatGrid {
 }
 
 export interface CombatState {
-  status: "active" | "completed";
+  status: "active" | "completed" | "defeated";
   round: number;
   currentTurnIndex: number;
   description: string;
@@ -80,7 +80,8 @@ export async function damageEnemy(
         ? { ...e, currentHp: Math.max(0, e.currentHp - damage) }
         : e,
     );
-    tx.update(combatRef, { enemies });
+    const allEnemiesDead = enemies.every((e) => e.currentHp <= 0);
+    tx.update(combatRef, { enemies, ...(allEnemiesDead ? { status: "completed" } : {}) });
   });
 }
 
@@ -102,12 +103,20 @@ export async function damageCharacter(
 export async function advanceTurn(
   gameId: string,
   combatId: string,
+  expectedRound: number,
+  expectedIndex: number,
 ) {
   const combatRef = doc(db, "games", gameId, "combat", combatId);
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(combatRef);
     if (!snap.exists()) return;
     const data = snap.data() as CombatState;
+
+    // Guard: only advance if we're still on the turn we think we are
+    if (data.round !== expectedRound || data.currentTurnIndex !== expectedIndex) {
+      console.log(`[advanceTurn] SKIPPED stale call — expected ${expectedRound}-${expectedIndex} but doc is ${data.round}-${data.currentTurnIndex}`);
+      return;
+    }
 
     let nextIndex = data.currentTurnIndex + 1;
     let nextRound = data.round;
@@ -117,9 +126,63 @@ export async function advanceTurn(
       nextRound += 1;
     }
 
+    console.log(`[advanceTurn] ${data.round}-${data.currentTurnIndex} → round=${nextRound} idx=${nextIndex}`, data.initiative[nextIndex]);
     tx.update(combatRef, {
       currentTurnIndex: nextIndex,
       round: nextRound,
+    });
+  });
+}
+
+export async function areAllPlayersDown(
+  gameId: string,
+  playerIds: string[],
+): Promise<boolean> {
+  const snaps = await getDocs(collection(db, "games", gameId, "characters"));
+  const playerDocs = snaps.docs.filter((d) => playerIds.includes(d.id));
+  return playerDocs.every((d) => (d.data().currentHp ?? 0) <= 0);
+}
+
+export async function endCombatDefeated(
+  gameId: string,
+  combatId: string,
+) {
+  const combatRef = doc(db, "games", gameId, "combat", combatId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(combatRef);
+    if (!snap.exists()) return;
+    tx.update(combatRef, { status: "defeated" });
+  });
+}
+
+export async function resetCombat(
+  gameId: string,
+  combatId: string,
+) {
+  const combatRef = doc(db, "games", gameId, "combat", combatId);
+
+  // Reset all player HP to max in Firestore
+  const charsSnap = await getDocs(collection(db, "games", gameId, "characters"));
+  const charResets: Promise<void>[] = charsSnap.docs.map(async (charDoc) => {
+    const data = charDoc.data();
+    const maxHp = data.maxHp ?? 0;
+    await runTransaction(db, async (tx) => {
+      tx.update(charDoc.ref, { currentHp: maxHp });
+    });
+  });
+  await Promise.all(charResets);
+
+  // Reset combat state
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(combatRef);
+    if (!snap.exists()) return;
+    const data = snap.data() as CombatState;
+    const enemies = data.enemies.map((e) => ({ ...e, currentHp: e.maxHp, conditions: [] }));
+    tx.update(combatRef, {
+      status: "active",
+      round: 1,
+      currentTurnIndex: 0,
+      enemies,
     });
   });
 }

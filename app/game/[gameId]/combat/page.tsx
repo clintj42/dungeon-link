@@ -7,13 +7,14 @@ import { Sidebar } from "@/components/Sidebar";
 import { CombatActions } from "@/components/CombatActions";
 import { CombatMap } from "@/components/CombatMap";
 import { Loader2 } from "lucide-react";
-import { getGameCharacters } from "@/lib/services/gameService";
+import { subscribeToCharacters } from "@/lib/services/gameService";
 import type { CharacterSheet } from "@/lib/services/characterSheetParser";
 import {
   subscribeToCombat,
   moveCreature,
   damageEnemy,
   advanceTurn,
+  resetCombat,
   type CombatState,
 } from "@/lib/services/combatService";
 import { resolveAttack, isInRange, type AttackResult } from "@/lib/combat/resolveAttack";
@@ -50,7 +51,7 @@ export default function CombatPage() {
 
   useEffect(() => {
     if (!gameId) return;
-    getGameCharacters(gameId).then(async (chars) => {
+    return subscribeToCharacters(gameId, async (chars) => {
       await Promise.all(
         Object.entries(chars)
           .filter(([, char]) => char.avatarKey)
@@ -75,6 +76,11 @@ export default function CombatPage() {
   const turnKey = combat ? `${combat.round}-${combat.currentTurnIndex}` : "";
   const [prevTurnKey, setPrevTurnKey] = useState(turnKey);
   if (prevTurnKey !== turnKey) {
+    console.log(`[combat] turnKey changed: ${prevTurnKey} → ${turnKey}`, {
+      round: combat?.round,
+      currentTurnIndex: combat?.currentTurnIndex,
+      currentCombatant: combat?.initiative[combat.currentTurnIndex],
+    });
     setPrevTurnKey(turnKey);
     setActionUsed(false);
     setAttackResult(null);
@@ -87,18 +93,34 @@ export default function CombatPage() {
   const charactersRef = useRef(characters);
   charactersRef.current = characters;
 
+  const enemyTurnCancelRef = useRef<{ cancelled: boolean } | null>(null);
+
   // Auto-execute enemy turns — only triggers when turnKey changes
   useEffect(() => {
     if (!combatId) return;
+    console.log(`[combat] enemy-turn effect fired for turnKey=${turnKey}`);
+
+    // Cancel any in-flight enemy turn from a previous turnKey
+    if (enemyTurnCancelRef.current) {
+      enemyTurnCancelRef.current.cancelled = true;
+    }
+    const cancelToken = { cancelled: false };
+    enemyTurnCancelRef.current = cancelToken;
 
     // Small delay to let the combat state settle after advanceTurn
     const timer = setTimeout(() => {
+      if (cancelToken.cancelled) return;
+
       const currentCombat = combatRef.current;
       const currentChars = charactersRef.current;
+      console.log(`[combat] enemy-turn timeout: round=${currentCombat?.round} idx=${currentCombat?.currentTurnIndex}`, currentCombat?.initiative[currentCombat?.currentTurnIndex ?? 0]);
       if (!currentCombat || Object.keys(currentChars).length === 0) return;
 
       const current = currentCombat.initiative[currentCombat.currentTurnIndex];
-      if (!current || current.type !== "enemy") return;
+      if (!current || current.type !== "enemy") {
+        console.log(`[combat] not an enemy turn, skipping. current=`, current);
+        return;
+      }
 
       setEnemyTurnRunning(true);
       setEnemyNarration(`${current.name} is thinking...`);
@@ -109,14 +131,18 @@ export default function CombatPage() {
         gameId,
         combatId,
         (step: EnemyTurnStep) => {
+          if (cancelToken.cancelled) return;
           setEnemyNarration(step.text);
           if (step.attackResult) {
             setAttackResult(step.attackResult);
           }
         },
+        cancelToken,
       ).finally(() => {
-        setEnemyTurnRunning(false);
-        setTimeout(() => setEnemyNarration(null), 1500);
+        if (!cancelToken.cancelled) {
+          setEnemyTurnRunning(false);
+          setTimeout(() => setEnemyNarration(null), 1500);
+        }
       });
     }, 500);
 
@@ -171,9 +197,57 @@ export default function CombatPage() {
     }
   }
 
+  const [resetting, setResetting] = useState(false);
+
+  async function handleRetry() {
+    if (!combatId) return;
+    setResetting(true);
+    await resetCombat(gameId, combatId);
+    setResetting(false);
+  }
+
   return (
     <div className="flex h-svh">
       <Sidebar onBeforeLogout={cleanupSubscriptions} />
+
+      {/* Victory modal */}
+      {combat?.status === "completed" && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+          <div className="w-80 rounded-xl border border-yellow-700/50 bg-background p-6 shadow-2xl text-center">
+            <div className="mb-2 text-4xl">🏆</div>
+            <h2 className="mb-1 text-xl font-bold text-yellow-400">Victory!</h2>
+            <p className="mb-6 text-sm text-muted-foreground">
+              Your party has defeated all enemies. The quest continues!
+            </p>
+            <a
+              href={`/game/${gameId}`}
+              className="block w-full rounded-lg bg-yellow-700 px-4 py-2 text-sm font-semibold text-white hover:bg-yellow-600"
+            >
+              Continue Quest
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* Party defeated modal */}
+      {combat?.status === "defeated" && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+          <div className="w-80 rounded-xl border border-red-800/50 bg-background p-6 shadow-2xl text-center">
+            <div className="mb-2 text-4xl">💀</div>
+            <h2 className="mb-1 text-xl font-bold text-red-400">Party Defeated</h2>
+            <p className="mb-6 text-sm text-muted-foreground">
+              Your party has fallen. Do you want to retry this encounter from the beginning?
+            </p>
+            <button
+              onClick={handleRetry}
+              disabled={resetting}
+              className="w-full rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+            >
+              {resetting ? "Resetting…" : "Retry Combat"}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-1 flex-col">
         {!combat ? (
@@ -274,7 +348,7 @@ export default function CombatPage() {
                       setSelectedAction(null);
                       setActionUsed(false);
                       setAttackResult(null);
-                      if (combatId) advanceTurn(gameId, combatId);
+                      if (combatId) advanceTurn(gameId, combatId, combat.round, combat.currentTurnIndex);
                     }}
                   />
                 ) : currentCombatant?.type === "player" ? (

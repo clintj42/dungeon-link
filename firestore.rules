@@ -52,7 +52,7 @@ service cloud.firestore {
 
         allow update: if request.auth != null
                       && exists(/databases/$(database)/documents/games/$(gameId)/players/$(request.auth.uid))
-                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["grid", "enemies", "currentTurnIndex", "round"]);
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["grid", "enemies", "currentTurnIndex", "round", "status"]);
       }
 
       match /messages/{messageId} {

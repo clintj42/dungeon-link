@@ -3,7 +3,9 @@ import type { CharacterSheet } from "@/lib/services/characterSheetParser";
 import {
   moveCreature,
   damageCharacter,
+  endCombatDefeated,
   advanceTurn,
+  areAllPlayersDown,
 } from "@/lib/services/combatService";
 import { resolveEnemyAttack, getEnemyAttackRange, type AttackResult } from "@/lib/combat/resolveAttack";
 
@@ -29,9 +31,14 @@ export async function executeEnemyTurn(
   gameId: string,
   combatId: string,
   onStep: StepCallback,
+  cancelToken?: { cancelled: boolean },
 ) {
   const current = combat.initiative[combat.currentTurnIndex];
   if (!current || current.type !== "enemy") return;
+
+  // Capture the round/index at the start so every advanceTurn call can verify we're still on this turn
+  const myRound = combat.round;
+  const myIndex = combat.currentTurnIndex;
 
   const enemy = combat.enemies.find((e) => e.name === current.name)
     // Also try matching by stripping trailing number from combatant name
@@ -40,7 +47,8 @@ export async function executeEnemyTurn(
   if (!enemy || enemy.currentHp <= 0) {
     onStep({ type: "narrate", text: `${current.name} is down and can't act.` });
     await delay(1500);
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
@@ -48,7 +56,8 @@ export async function executeEnemyTurn(
   if (current.surprised && combat.round === 1) {
     onStep({ type: "narrate", text: `${current.name} is surprised and can't act!` });
     await delay(1500);
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
@@ -64,14 +73,16 @@ export async function executeEnemyTurn(
   if (livingPlayers.length === 0) {
     onStep({ type: "narrate", text: `${current.name} looks around but all foes are down.` });
     await delay(1500);
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
   const target = livingPlayers[Math.floor(Math.random() * livingPlayers.length)];
   const targetSheet = Object.values(characters).find((ch) => ch.name === target.name);
   if (!targetSheet) {
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
@@ -80,7 +91,8 @@ export async function executeEnemyTurn(
     ([, ch]) => ch.name === target.name,
   )?.[0];
   if (!targetUserId) {
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
@@ -89,7 +101,8 @@ export async function executeEnemyTurn(
   if (attacks.length === 0) {
     onStep({ type: "narrate", text: `${current.name} has no attacks available.` });
     await delay(1500);
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
@@ -107,7 +120,8 @@ export async function executeEnemyTurn(
   const targetGridName = findGridName(combat, target);
 
   if (!enemyGridName || !targetGridName) {
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
@@ -115,7 +129,8 @@ export async function executeEnemyTurn(
   const targetPos = combat.grid.positions.find((p) => p.name === targetGridName);
 
   if (!enemyPos || !targetPos) {
-    await advanceTurn(gameId, combatId);
+    if (cancelToken?.cancelled) return;
+    await advanceTurn(gameId, combatId, myRound, myIndex);
     return;
   }
 
@@ -189,7 +204,8 @@ export async function executeEnemyTurn(
         text: `${current.name} can't reach ${target.name} this turn.`,
       });
       await delay(1500);
-      await advanceTurn(gameId, combatId);
+      if (cancelToken?.cancelled) return;
+      await advanceTurn(gameId, combatId, myRound, myIndex);
       return;
     }
   }
@@ -222,13 +238,27 @@ export async function executeEnemyTurn(
     });
   }
 
-  // Persist damage
+  // Persist damage and check for total party kill
   if (result.hit && result.totalDamage > 0) {
     await damageCharacter(gameId, targetUserId, result.totalDamage);
+
+    const allPlayerIds = playerCombatants.map((p) => p.id);
+    const allDown = await areAllPlayersDown(gameId, allPlayerIds);
+    if (allDown) {
+      onStep({
+        type: "narrate",
+        text: "The party has been defeated!",
+      });
+      await delay(1500);
+      if (cancelToken?.cancelled) return;
+      await endCombatDefeated(gameId, combatId);
+      return;
+    }
   }
 
   await delay(2000);
-  await advanceTurn(gameId, combatId);
+  if (cancelToken?.cancelled) return;
+  await advanceTurn(gameId, combatId, myRound, myIndex);
 }
 
 /** Find the grid position name for a combatant (handles name mismatches) */
